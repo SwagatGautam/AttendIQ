@@ -1,5 +1,5 @@
-// This is your Prisma schema file,
-// learn more about it in the docs: https://pris.ly/d/prisma-schema
+// AttendIQ — attendance schema
+// Docs: https://pris.ly/d/prisma-schema
 
 generator client {
   provider = "prisma-client-js"
@@ -7,7 +7,27 @@ generator client {
 
 datasource db {
   provider = "postgresql"
-  url      = env("DATABASE_URL")
+  // Runtime traffic goes through the pooler — serverless opens far more
+  // connections than a Postgres server will hold open directly.
+  url       = env("DATABASE_URL")
+  // Migrations need a direct, unpooled session: a pooler cannot run the
+  // advisory locks and DDL that `migrate deploy` depends on. Falls back to
+  // DATABASE_URL locally, where there is no pooler in front of Postgres.
+  directUrl = env("DIRECT_URL")
+}
+
+enum Role {
+  EMPLOYEE
+  ADMIN
+}
+
+/// Derived label for a full working day. ABSENT is never persisted — it is
+/// synthesised by the reporting layer for working days that have no record.
+enum AttendanceStatus {
+  PRESENT
+  LATE
+  HALF_DAY
+  ABSENT
 }
 
 model User {
@@ -17,11 +37,97 @@ model User {
   emailVerified DateTime?
   image         String?
   password      String?
+  role          Role         @default(EMPLOYEE)
+  active        Boolean      @default(true)
   createdAt     DateTime     @default(now())
   updatedAt     DateTime     @updatedAt
-  accounts      Account[]
-  sessions      Session[]
-  attendance    Attendance[]
+
+  /// Directory profile. All optional — someone can work here before HR has
+  /// filled in their paperwork, and an empty field must never block a check-in.
+  employeeCode String?   @unique
+  department   String?
+  designation  String?
+  phone        String?
+  /// Stored as plain dates: a birthday and a joining date are calendar facts,
+  /// not instants, and must not shift when the server timezone does.
+  joinedAt     DateTime? @db.Date
+  dateOfBirth  DateTime? @db.Date
+  managerId    String?
+
+  accounts        Account[]
+  sessions        Session[]
+  attendance      Attendance[]
+  workSessions    AttendanceSession[]
+  createdOffices  OfficeLocation[]    @relation("OfficeCreatedBy")
+
+  manager       User?  @relation("ReportsTo", fields: [managerId], references: [id], onDelete: SetNull)
+  reports       User[] @relation("ReportsTo")
+
+  leaveRequests   LeaveRequest[]
+  leaveDays       LeaveDay[]
+  regularizations Regularization[]
+  announcements   Announcement[] @relation("AnnouncementAuthor")
+  createdHolidays Holiday[]      @relation("HolidayCreatedBy")
+
+  invitationsSent     Invitation[] @relation("InvitationInvitedBy")
+  invitationsManaging Invitation[] @relation("InvitationManager")
+  invitationAccepted  Invitation?  @relation("InvitationAcceptedBy")
+
+  @@index([role])
+  @@index([department])
+  @@index([managerId])
+}
+
+/// An outstanding invitation to join the workspace.
+///
+/// The raw token is never stored — only its SHA-256 hash. A leaked database
+/// therefore yields no usable invitation links, and the plaintext exists only
+/// in the email that was sent and in the response to the admin who created it.
+///
+/// Status is derived rather than stored: a row is pending when acceptedAt,
+/// revokedAt are null and expiresAt is in the future. Storing a status column
+/// as well would let the two disagree after an expiry quietly passes.
+model Invitation {
+  id    String @id @default(cuid())
+  email String
+  /// Everything HR can pre-fill so the new joiner lands with their profile
+  /// already populated. All optional — an invitation should never be blocked
+  /// on paperwork that has not happened yet.
+  name         String?
+  role         Role    @default(EMPLOYEE)
+  department   String?
+  designation  String?
+  employeeCode String?
+  managerId    String?
+
+  tokenHash  String    @unique
+  expiresAt  DateTime
+  acceptedAt DateTime?
+  revokedAt  DateTime?
+
+  /// Delivery bookkeeping. Sending can fail for reasons the admin needs to see
+  /// — an unverified domain, a bad key — so the outcome of the last attempt is
+  /// kept rather than swallowed.
+  lastSentAt    DateTime?
+  sendCount     Int       @default(0)
+  lastSendError String?
+
+  invitedById String
+  invitedBy   User   @relation("InvitationInvitedBy", fields: [invitedById], references: [id], onDelete: Cascade)
+
+  manager User? @relation("InvitationManager", fields: [managerId], references: [id], onDelete: SetNull)
+
+  /// Set once the invitation is redeemed, so an accepted row still shows who
+  /// it produced after the fact.
+  acceptedUserId String? @unique
+  acceptedUser   User?   @relation("InvitationAcceptedBy", fields: [acceptedUserId], references: [id], onDelete: SetNull)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([email])
+  @@index([expiresAt])
+  @@index([invitedById])
 }
 
 model Account {
@@ -58,17 +164,277 @@ model VerificationToken {
   @@unique([identifier, token])
 }
 
+/// The geofence a check-in must fall inside. Captured once from a browser
+/// standing at the office; exactly one row is active at a time.
+model OfficeLocation {
+  id           String   @id @default(cuid())
+  name         String   @default("Head Office")
+  address      String?
+  latitude     Float
+  longitude    Float
+  /// Allowed radius around the pin, in metres.
+  radiusMeters Int      @default(150)
+  isActive     Boolean  @default(true)
+  createdById  String?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  createdBy User?               @relation("OfficeCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  sessions  AttendanceSession[]
+
+  @@index([isActive])
+}
+
+/// One row per user per calendar day (in the configured business timezone).
+/// Aggregates every AttendanceSession recorded that day.
 model Attendance {
-  id        String    @id @default(cuid())
-  userId    String
-  checkIn   DateTime
-  checkOut  DateTime?
-  duration  Int?      // duration in minutes
-  date      DateTime  @db.Date
-  createdAt DateTime  @default(now())
-  updatedAt DateTime  @updatedAt
-  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  id     String   @id @default(cuid())
+  userId String
+  /// Midnight of the business day, stored as a plain date.
+  date   DateTime @db.Date
+
+  status AttendanceStatus @default(PRESENT)
+
+  /// Earliest check-in and latest check-out across all sessions that day.
+  firstCheckIn DateTime?
+  lastCheckOut DateTime?
+
+  /// Sum of every completed session, in minutes.
+  workedMinutes     Int     @default(0)
+  /// Minutes past the configured start time on the first check-in (0 if early).
+  lateMinutes       Int     @default(0)
+  /// True when the first check-in landed inside the grace window.
+  withinGrace       Boolean @default(true)
+  /// Minutes the last check-out fell short of the configured end time.
+  earlyLeaveMinutes Int     @default(0)
+  /// Minutes worked past the configured end time.
+  overtimeMinutes   Int     @default(0)
+
+  notes     String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user     User                @relation(fields: [userId], references: [id], onDelete: Cascade)
+  sessions AttendanceSession[]
 
   @@unique([userId, date])
   @@index([userId, date])
+  @@index([date])
+}
+
+/// A single check-in → check-out pair. Multiple per day are allowed so breaks
+/// do not inflate worked time.
+model AttendanceSession {
+  id           String @id @default(cuid())
+  attendanceId String
+  userId       String
+
+  checkInAt       DateTime
+  checkOutAt      DateTime?
+  durationMinutes Int?
+
+  /// Geolocation captured by the browser at check-in. Always required.
+  checkInLat      Float
+  checkInLng      Float
+  checkInAccuracy Float?
+  /// Metres from the office pin at check-in, computed server-side.
+  checkInDistance Float
+
+  /// Geolocation at check-out. Null until the session is closed.
+  checkOutLat      Float?
+  checkOutLng      Float?
+  checkOutAccuracy Float?
+  checkOutDistance Float?
+  /// True when the check-out happened outside the geofence.
+  checkOutOffsite  Boolean @default(false)
+
+  officeLocationId String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  attendance     Attendance      @relation(fields: [attendanceId], references: [id], onDelete: Cascade)
+  user           User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  officeLocation OfficeLocation? @relation(fields: [officeLocationId], references: [id], onDelete: SetNull)
+
+  @@index([attendanceId])
+  @@index([userId, checkInAt])
+}
+
+// ------------------------------------------------------------------
+// Leave
+// ------------------------------------------------------------------
+
+enum LeaveType {
+  ANNUAL
+  SICK
+  /// The escape hatch once the paid pools are spent. Exempt from every quota,
+  /// because the cost to the employee is the deterrent.
+  UNPAID
+}
+
+/// There is no PENDING state by design: this system approves on submission.
+enum LeaveStatus {
+  APPROVED
+  CANCELLED
+}
+
+enum HalfDaySlot {
+  NONE
+  FIRST_HALF
+  SECOND_HALF
+}
+
+/// One application. Approved the moment it is created — nobody waits on a
+/// manager. Quota enforcement therefore happens *before* the row exists.
+model LeaveRequest {
+  id      String      @id @default(cuid())
+  userId  String
+  type    LeaveType
+  status  LeaveStatus @default(APPROVED)
+
+  startDate DateTime    @db.Date
+  endDate   DateTime    @db.Date
+  /// Only meaningful for a single-day request; a range is always whole days.
+  halfDay   HalfDaySlot @default(NONE)
+
+  /// Working days consumed, in 0.5 steps. Weekends and company holidays inside
+  /// the range are not charged, so this is rarely just (end - start + 1).
+  days Float
+
+  reason String
+  /// Where to reach them while away. Optional, shown to admins.
+  contact String?
+
+  appliedAt    DateTime  @default(now())
+  cancelledAt  DateTime?
+  cancelReason String?
+  updatedAt    DateTime  @updatedAt
+
+  user       User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  dayEntries LeaveDay[]
+
+  @@index([userId, startDate])
+  @@index([status, startDate])
+  @@index([startDate, endDate])
+}
+
+/// One row per calendar day actually charged to a leave request. Exploding the
+/// range like this makes "is this person off on that date?" a single indexed
+/// lookup for reports, and lets the database itself reject double-booking.
+model LeaveDay {
+  id             String @id @default(cuid())
+  leaveRequestId String
+  userId         String
+
+  date DateTime @db.Date
+  /// 1 for a full day, 0.5 for a half day.
+  portion Float @default(1)
+
+  request LeaveRequest @relation(fields: [leaveRequestId], references: [id], onDelete: Cascade)
+  user    User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  /// Cancelling a request deletes its day rows, which frees the date up again.
+  /// While a request stands, nobody can book the same date twice.
+  @@unique([userId, date])
+  @@index([date])
+  @@index([leaveRequestId])
+}
+
+// ------------------------------------------------------------------
+// Company calendar
+// ------------------------------------------------------------------
+
+/// A paid day off for everyone. Holidays are excluded from expected hours, are
+/// never counted as absence, and are skipped when charging a leave range.
+model Holiday {
+  id          String   @id @default(cuid())
+  date        DateTime @unique @db.Date
+  name        String
+  description String?
+  /// Optional/floating holidays are shown but not deducted from expected time.
+  optional    Boolean  @default(false)
+  createdById String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  createdBy User? @relation("HolidayCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+
+  @@index([date])
+}
+
+// ------------------------------------------------------------------
+// Regularization
+// ------------------------------------------------------------------
+
+enum RegularizationType {
+  /// Forgot to check in, or the geofence refused a legitimate arrival.
+  MISSED_PUNCH
+  /// Worked from home with approval.
+  WORK_FROM_HOME
+  /// Off-site on company business — client visit, conference, field work.
+  ON_DUTY
+}
+
+enum RegularizationStatus {
+  APPROVED
+  CANCELLED
+}
+
+/// Fixes a day the geofence could not capture. Auto-approved like leave, but
+/// every row keeps the employee's stated reason so the trail stays auditable.
+model Regularization {
+  id     String               @id @default(cuid())
+  userId String
+  date   DateTime             @db.Date
+  type   RegularizationType
+  status RegularizationStatus @default(APPROVED)
+
+  /// The times the employee asserts they worked. Applied to the day's
+  /// aggregates exactly as a real session would be.
+  requestedIn  DateTime
+  requestedOut DateTime
+
+  reason String
+
+  appliedAt   DateTime  @default(now())
+  cancelledAt DateTime?
+  updatedAt   DateTime  @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  /// One standing regularization per day; re-applying means cancelling first.
+  @@unique([userId, date])
+  @@index([userId, date])
+  @@index([date])
+}
+
+// ------------------------------------------------------------------
+// Notice board
+// ------------------------------------------------------------------
+
+enum AnnouncementCategory {
+  GENERAL
+  POLICY
+  EVENT
+  URGENT
+}
+
+model Announcement {
+  id       String               @id @default(cuid())
+  title    String
+  body     String
+  category AnnouncementCategory @default(GENERAL)
+  pinned   Boolean              @default(false)
+  /// Hidden from the board once this passes. Null means it never expires.
+  expiresAt DateTime?
+
+  authorId  String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  author User? @relation("AnnouncementAuthor", fields: [authorId], references: [id], onDelete: SetNull)
+
+  @@index([pinned, createdAt])
+  @@index([createdAt])
 }

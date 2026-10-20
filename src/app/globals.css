@@ -33,6 +33,13 @@
   .glow-text {
     text-shadow: 0 0 20px rgba(0, 255, 136, 0.5);
   }
+  .scrollbar-none {
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+  }
+  .scrollbar-none::-webkit-scrollbar {
+    display: none;
+  }
 }
 
 * {

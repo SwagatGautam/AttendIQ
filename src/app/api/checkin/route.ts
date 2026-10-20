@@ -1,41 +1,41 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getServerSession } from "next-auth";
-import { authOptions } from "@/lib/auth";
-import { prisma } from "@/lib/prisma";
-import { getTodayAttendance } from "@/lib/attendance";
+import { requireUser, readJson, serverError } from "@/lib/api";
+import { parseLocationPayload } from "@/lib/geo";
+import { checkIn } from "@/lib/attendance";
+import { formatOfficeTime } from "@/lib/time";
+import { GRACE_MINUTES, WORK_START_LABEL } from "@/lib/config";
+
+export const dynamic = "force-dynamic";
 
 export async function POST(req: NextRequest) {
   try {
-    const session = await getServerSession(authOptions);
-    if (!session?.user?.id) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    const gate = await requireUser();
+    if ("response" in gate) return gate.response;
+
+    const parsed = parseLocationPayload(await readJson(req));
+    if (!parsed.ok) {
+      return NextResponse.json({ error: parsed.error, code: "location_required" }, { status: 400 });
     }
 
-    const userId = session.user.id;
-    const existing = await getTodayAttendance(userId);
+    const result = await checkIn({ userId: gate.user.id, fix: parsed.fix });
 
-    if (existing) {
+    if (!result.ok) {
       return NextResponse.json(
-        { error: "Already checked in today" },
-        { status: 400 }
+        { error: result.error, code: result.code, ...result.meta },
+        { status: result.status }
       );
     }
 
-    const now = new Date();
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
+    const at = result.day.firstCheckIn ? formatOfficeTime(new Date(result.day.firstCheckIn)) : "";
+    const message = result.withinGrace
+      ? `Checked in at ${at}. You're on time.`
+      : `Checked in at ${at} — ${result.lateMinutes} min after ${WORK_START_LABEL} (${GRACE_MINUTES} min grace exceeded).`;
 
-    const attendance = await prisma.attendance.create({
-      data: {
-        userId,
-        checkIn: now,
-        date: today,
-      },
-    });
-
-    return NextResponse.json({ attendance }, { status: 201 });
+    return NextResponse.json(
+      { day: result.day, distance: result.distance, withinGrace: result.withinGrace, message },
+      { status: 201 }
+    );
   } catch (err) {
-    console.error(err);
-    return NextResponse.json({ error: "Internal server error" }, { status: 500 });
+    return serverError(err);
   }
 }

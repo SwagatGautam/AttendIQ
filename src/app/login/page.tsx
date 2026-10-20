@@ -128,11 +128,15 @@ export default function LoginPage() {
               <input
                 type="password"
                 required
+                minLength={mode === "register" ? 8 : undefined}
                 value={form.password}
                 onChange={(e) => setForm({ ...form, password: e.target.value })}
                 className="w-full bg-zinc-900 border border-zinc-800 rounded-xl px-4 py-3 text-sm text-zinc-100 placeholder-zinc-600 focus:outline-none focus:border-emerald-500/50 focus:ring-1 focus:ring-emerald-500/20 transition-all"
                 placeholder="••••••••"
               />
+              {mode === "register" && (
+                <p className="text-xs text-zinc-600 mt-2">At least 8 characters.</p>
+              )}
             </div>
 
             {error && (

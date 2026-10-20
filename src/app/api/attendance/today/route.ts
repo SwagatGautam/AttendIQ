@@ -1,32 +1,42 @@
-import { NextRequest, NextResponse } from "next/server";
-import { getServerSession } from "next-auth";
-import { authOptions } from "@/lib/auth";
-import { getTodayAttendance, isLateCheckIn } from "@/lib/attendance";
+import { NextResponse } from "next/server";
+import { requireUser, serverError } from "@/lib/api";
+import { getTodayView } from "@/lib/attendance";
+import { getActiveOffice } from "@/lib/office";
+import { policySummary } from "@/lib/config";
 
-export async function GET(req: NextRequest) {
+export const dynamic = "force-dynamic";
+
+/**
+ * Everything the dashboard needs for the current day: the day record, the
+ * geofence to check against, and the policy in force.
+ */
+export async function GET() {
   try {
-    const session = await getServerSession(authOptions);
-    if (!session?.user?.id) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    }
+    const gate = await requireUser();
+    if ("response" in gate) return gate.response;
 
-    const record = await getTodayAttendance(session.user.id);
-
-    if (!record) {
-      return NextResponse.json({ record: null, status: "not_checked_in" });
-    }
-
-    const status = record.checkOut
-      ? "completed"
-      : "working";
+    const [{ dateKey, day }, office] = await Promise.all([
+      getTodayView(gate.user.id),
+      getActiveOffice(),
+    ]);
 
     return NextResponse.json({
-      record,
-      status,
-      isLate: record.checkIn ? isLateCheckIn(new Date(record.checkIn)) : false,
+      date: dateKey,
+      day,
+      policy: policySummary,
+      role: gate.user.role,
+      office: office
+        ? {
+            id: office.id,
+            name: office.name,
+            address: office.address,
+            latitude: office.latitude,
+            longitude: office.longitude,
+            radiusMeters: office.radiusMeters,
+          }
+        : null,
     });
   } catch (err) {
-    console.error(err);
-    return NextResponse.json({ error: "Internal server error" }, { status: 500 });
+    return serverError(err);
   }
 }

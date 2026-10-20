@@ -1,48 +1,47 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getServerSession } from "next-auth";
-import { authOptions } from "@/lib/auth";
-import { prisma } from "@/lib/prisma";
-import { getTodayAttendance } from "@/lib/attendance";
-import { differenceInMinutes } from "date-fns";
+import { requireUser, readJson, serverError } from "@/lib/api";
+import { parseLocationPayload } from "@/lib/geo";
+import { checkOut } from "@/lib/attendance";
+import { formatDuration, formatOfficeTime } from "@/lib/time";
+
+export const dynamic = "force-dynamic";
 
 export async function POST(req: NextRequest) {
   try {
-    const session = await getServerSession(authOptions);
-    if (!session?.user?.id) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    const gate = await requireUser();
+    if ("response" in gate) return gate.response;
+
+    const parsed = parseLocationPayload(await readJson(req));
+    if (!parsed.ok) {
+      return NextResponse.json({ error: parsed.error, code: "location_required" }, { status: 400 });
     }
 
-    const userId = session.user.id;
-    const existing = await getTodayAttendance(userId);
+    const result = await checkOut({ userId: gate.user.id, fix: parsed.fix });
 
-    if (!existing) {
+    if (!result.ok) {
       return NextResponse.json(
-        { error: "You have not checked in today" },
-        { status: 400 }
+        { error: result.error, code: result.code, ...result.meta },
+        { status: result.status }
       );
     }
 
-    if (existing.checkOut) {
-      return NextResponse.json(
-        { error: "Already checked out today" },
-        { status: 400 }
-      );
+    const at = result.day.lastCheckOut ? formatOfficeTime(new Date(result.day.lastCheckOut)) : "";
+    const parts = [`Checked out at ${at}.`, `Session: ${formatDuration(result.sessionMinutes)}.`];
+    if (result.day.overtimeMinutes > 0) {
+      parts.push(`Overtime: ${formatDuration(result.day.overtimeMinutes)}.`);
+    } else if (result.day.earlyLeaveMinutes > 0) {
+      parts.push(`Left ${formatDuration(result.day.earlyLeaveMinutes)} early.`);
     }
+    if (result.offsite) parts.push("Recorded off-site.");
 
-    const now = new Date();
-    const duration = differenceInMinutes(now, existing.checkIn);
-
-    const attendance = await prisma.attendance.update({
-      where: { id: existing.id },
-      data: {
-        checkOut: now,
-        duration,
-      },
+    return NextResponse.json({
+      day: result.day,
+      sessionMinutes: result.sessionMinutes,
+      offsite: result.offsite,
+      distance: result.distance,
+      message: parts.join(" "),
     });
-
-    return NextResponse.json({ attendance });
   } catch (err) {
-    console.error(err);
-    return NextResponse.json({ error: "Internal server error" }, { status: 500 });
+    return serverError(err);
   }
 }
