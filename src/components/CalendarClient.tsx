@@ -149,8 +149,6 @@ export default function CalendarClient({ isAdmin }: { isAdmin: boolean }) {
                   const inMonth = date.startsWith(monthKey);
                   const entries = byDate.get(date) ?? [];
                   const holiday = holidayByDate.get(date);
-                  const dow = new Date(`${date}T00:00:00.000Z`).getUTCDay();
-                  const weekend = dow === 0 || dow === 6;
                   const isToday = date === today;
 
                   return (
@@ -158,7 +156,7 @@ export default function CalendarClient({ isAdmin }: { isAdmin: boolean }) {
                       key={date}
                       className={`min-h-[92px] border-b border-r border-zinc-800/60 p-1.5 last:border-r-0 ${
                         inMonth ? "" : "opacity-35"
-                      } ${weekend ? "bg-zinc-950/60" : ""}`}
+                      }`}
                     >
                       <div className="mb-1 flex items-center justify-between">
                         <span

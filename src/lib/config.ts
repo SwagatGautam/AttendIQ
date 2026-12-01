@@ -56,6 +56,12 @@ export const WORKING_DAYS: number[] = (process.env.WORKING_DAYS || "1,2,3,4,5")
   .filter((d) => Number.isInteger(d) && d >= 0 && d <= 6);
 
 /**
+ * First day attendance counts, as "YYYY-MM-DD". Earlier days are treated as
+ * non-working so nobody is marked absent for them. Empty means no cut-off.
+ */
+export const TRACKING_START_DATE = (process.env.TRACKING_START_DATE || "").trim();
+
+/**
  * Reject a check-in whose browser-reported accuracy is worse than this many
  * metres. A wildly imprecise fix cannot prove presence, so it is not trusted.
  */

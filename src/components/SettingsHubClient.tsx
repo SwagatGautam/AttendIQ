@@ -107,8 +107,8 @@ export default function SettingsHubClient({ policy }: { policy: Policy }) {
               />
             </dl>
             <p className="mt-3 text-xs leading-relaxed text-zinc-600">
-              Weekends and company holidays inside a leave range are never charged, so a Friday to
-              Monday absence costs two days rather than four.
+              Days off and company holidays inside a leave range are never charged. Every working day
+              in the range is.
             </p>
           </Card>
         </div>

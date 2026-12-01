@@ -23,7 +23,7 @@ function dayLabel(day: DayView): string {
   // A half day of leave does not take the whole day, so the day keeps whatever
   // state the work put it in — but it must not read as a plain empty day.
   if (day.isFuture) return day.leave ? "ON LEAVE (half)" : "UPCOMING";
-  if (!day.isWorkingDay) return day.state === "NO_RECORD" ? "WEEKEND" : "WEEKEND (worked)";
+  if (!day.isWorkingDay) return day.state === "NO_RECORD" ? "DAY OFF" : "DAY OFF (worked)";
   if (day.state === "NO_RECORD") return "ABSENT";
   if (day.state === "IN_PROGRESS") return "IN PROGRESS";
   return day.state.replace("_", " ");

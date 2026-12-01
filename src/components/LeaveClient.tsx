@@ -304,7 +304,7 @@ export default function LeaveClient({ isAdmin }: { isAdmin: boolean }) {
                 </div>
                 {estimate.skipped > 0 && (
                   <p className="mt-1 text-[11px] text-zinc-600">
-                    {estimate.skipped} weekend/holiday day{estimate.skipped === 1 ? "" : "s"} in that
+                    {estimate.skipped} non-working/holiday day{estimate.skipped === 1 ? "" : "s"} in that
                     range {estimate.skipped === 1 ? "is" : "are"} not charged.
                   </p>
                 )}

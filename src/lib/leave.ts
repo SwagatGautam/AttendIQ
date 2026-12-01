@@ -364,7 +364,7 @@ export async function applyForLeave(params: {
       status: 400,
       code: "no_working_days",
       error:
-        "Every day in that range is already a weekend or a company holiday, so there is nothing to book.",
+        "Every day in that range is already a day off or a company holiday, so there is nothing to book.",
     };
   }
 

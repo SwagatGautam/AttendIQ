@@ -54,7 +54,7 @@ export interface StateStyle {
 }
 
 const MUTED: StateStyle = {
-  label: "Weekend",
+  label: "Day off",
   text: "text-zinc-600",
   dot: "bg-zinc-700",
   badge: "bg-zinc-900/60 border-zinc-800 text-zinc-600",

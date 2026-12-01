@@ -19,6 +19,7 @@ import {
   WORK_START,
   WORK_END,
   WORKING_DAYS,
+  TRACKING_START_DATE,
   LEAVE_YEAR_START_MONTH,
 } from "./config";
 
@@ -57,6 +58,7 @@ export function dayOfWeek(dateKey: string): number {
 }
 
 export function isWorkingDay(dateKey: string): boolean {
+  if (TRACKING_START_DATE && dateKey < TRACKING_START_DATE) return false;
   return WORKING_DAYS.includes(dayOfWeek(dateKey));
 }
 
