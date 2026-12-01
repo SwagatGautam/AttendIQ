@@ -45,6 +45,7 @@ export async function POST(req: NextRequest) {
         designation: str("designation"),
         employeeCode: str("employeeCode"),
         managerId: str("managerId"),
+        allowRemoteCheckout: body.allowRemoteCheckout === true,
       },
       gate.user.id
     );

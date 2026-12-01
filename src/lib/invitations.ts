@@ -176,6 +176,7 @@ export interface CreateInvitationInput {
   designation?: string | null;
   employeeCode?: string | null;
   managerId?: string | null;
+  allowRemoteCheckout?: boolean;
 }
 
 const clean = (v: string | null | undefined): string | null => {
@@ -240,6 +241,7 @@ export async function createInvitation(
       designation: clean(input.designation),
       employeeCode,
       managerId,
+      allowRemoteCheckout: input.allowRemoteCheckout === true,
       tokenHash: hashToken(token),
       expiresAt,
       invitedById,
@@ -434,6 +436,7 @@ export async function acceptInvitation(input: {
           designation: row.designation,
           employeeCode: row.employeeCode,
           managerId: row.managerId,
+          allowRemoteCheckout: row.allowRemoteCheckout,
           joinedAt: new Date(),
         },
         select: { id: true },

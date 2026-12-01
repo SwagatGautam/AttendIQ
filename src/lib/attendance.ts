@@ -605,7 +605,17 @@ export async function checkOut(params: {
       })
     : null;
 
-  if (ENFORCE_GEOFENCE_ON_CHECKOUT && verdict && !verdict.allowed) {
+  const blocked = ENFORCE_GEOFENCE_ON_CHECKOUT && verdict !== null && !verdict.allowed;
+  const exempt =
+    blocked &&
+    (
+      await prisma.user.findUnique({
+        where: { id: params.userId },
+        select: { allowRemoteCheckout: true },
+      })
+    )?.allowRemoteCheckout === true;
+
+  if (blocked && !exempt) {
     return {
       ok: false,
       status: 403,

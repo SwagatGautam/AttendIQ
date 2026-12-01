@@ -39,6 +39,8 @@ model User {
   password      String?
   role          Role         @default(EMPLOYEE)
   active        Boolean      @default(true)
+  /// Exempt from the check-out geofence. Check-in is still enforced.
+  allowRemoteCheckout Boolean @default(false)
   createdAt     DateTime     @default(now())
   updatedAt     DateTime     @updatedAt
 
@@ -99,6 +101,8 @@ model Invitation {
   designation  String?
   employeeCode String?
   managerId    String?
+  /// Copied onto the account when the invitation is redeemed.
+  allowRemoteCheckout Boolean @default(false)
 
   tokenHash  String    @unique
   expiresAt  DateTime

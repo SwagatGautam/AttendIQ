@@ -71,6 +71,7 @@ export default function InvitationsClient() {
     designation: "",
     employeeCode: "",
     managerId: "",
+    allowRemoteCheckout: false,
   });
 
   const load = useCallback(async () => {
@@ -130,6 +131,7 @@ export default function InvitationsClient() {
         designation: "",
         employeeCode: "",
         managerId: "",
+        allowRemoteCheckout: false,
       });
       await load();
     } finally {
@@ -316,6 +318,15 @@ export default function InvitationsClient() {
                   ))}
                 </Select>
               </Field>
+
+              <label className="flex items-center gap-2 text-xs text-zinc-400">
+                <input
+                  type="checkbox"
+                  checked={form.allowRemoteCheckout}
+                  onChange={(e) => setForm({ ...form, allowRemoteCheckout: e.target.checked })}
+                />
+                Can check out away from the office
+              </label>
 
               {error && (
                 <p className="rounded-lg border border-rose-500/25 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">

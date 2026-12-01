@@ -5,6 +5,11 @@
  *   node scripts/reset-data.mjs              # rehearsal — deletes, prints, rolls back
  *   node scripts/reset-data.mjs --confirm    # commits
  *
+ *   ADMIN_PASSWORD=... node scripts/reset-data.mjs --users --admin=you@company.com
+ *
+ * --users also deletes every account and every invitation, then creates the one
+ * --admin account in the same transaction. The office and holidays still stay.
+ *
  * Kept: every User (so nobody has to re-register), the OfficeLocation geofence
  * and the Holiday calendar. Those last two read like "data" but are config:
  * without the geofence pin no check-in can be validated at all, and without the
@@ -20,11 +25,26 @@
  */
 
 import { PrismaClient } from "@prisma/client";
+import bcrypt from "bcryptjs";
 
 const CONFIRM = process.argv.includes("--confirm");
 /** Pending invitations are live links for people who have not joined yet —
  *  forward-looking, not trial residue — so they survive unless asked for. */
-const ALL_INVITATIONS = process.argv.includes("--all-invitations");
+const WIPE_USERS = process.argv.includes("--users");
+const ALL_INVITATIONS = WIPE_USERS || process.argv.includes("--all-invitations");
+const ADMIN_EMAIL = process.argv
+  .find((a) => a.startsWith("--admin="))
+  ?.slice("--admin=".length)
+  .trim()
+  .toLowerCase();
+const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD ?? "";
+
+/** Wiping every account without making an admin would let whoever registers
+ *  first take over the workspace, so the two only happen together. */
+if (WIPE_USERS && (!ADMIN_EMAIL || ADMIN_PASSWORD.length < 8)) {
+  console.error("--users needs --admin=<email> and ADMIN_PASSWORD (8+ characters).");
+  process.exit(1);
+}
 
 /** Accepted, revoked, or lapsed: nothing can be redeemed through these. */
 const SPENT_INVITATIONS = {
@@ -76,10 +96,16 @@ const STEPS = [
     ALL_INVITATIONS ? "Invitation (all)" : "Invitation (spent)",
     (db) => db.invitation.deleteMany(ALL_INVITATIONS ? undefined : SPENT_INVITATIONS),
   ],
+  ...(WIPE_USERS
+    ? [
+        ["VerificationToken", (db) => db.verificationToken.deleteMany()],
+        ["User", (db) => db.user.deleteMany()],
+      ]
+    : []),
 ];
 
 const PRESERVED = [
-  ["User", (db) => db.user.count()],
+  ...(WIPE_USERS ? [] : [["User", (db) => db.user.count()]]),
   ["OfficeLocation", (db) => db.officeLocation.count()],
   ["Holiday", (db) => db.holiday.count()],
 ];
@@ -109,9 +135,20 @@ try {
         const { count } = await run(tx);
         rows.push([label, count]);
       }
+      if (WIPE_USERS) {
+        await tx.user.create({
+          data: {
+            email: ADMIN_EMAIL,
+            name: "Swagat Gautam",
+            password: await bcrypt.hash(ADMIN_PASSWORD, 12),
+            role: "ADMIN",
+          },
+          select: { id: true },
+        });
+      }
       if (!CONFIRM) throw new Rollback(rows);
       return rows;
-    });
+    }, { timeout: 60_000 });
   } catch (err) {
     if (!(err instanceof Rollback)) throw err;
     cleared = err.rows;
@@ -126,6 +163,10 @@ try {
   console.log("\nKept");
   for (const [label, count] of PRESERVED) {
     console.log(`  ${label.padEnd(width)}  ${String(await count(prisma)).padStart(6)}`);
+  }
+
+  if (WIPE_USERS) {
+    console.log(`\nAdmin    ${ADMIN_EMAIL} ${CONFIRM ? "created" : "would be created"}`);
   }
 
   const total = cleared.reduce((sum, [, c]) => sum + c, 0);
